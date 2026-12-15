@@ -403,6 +403,20 @@ impl AgentHub {
         self.lock().pending.get(conversation_id).cloned()
     }
 
+    pub fn pending_proposal_by_id(&self, proposal_id: &str) -> Option<Proposal> {
+        self.lock()
+            .pending
+            .values()
+            .find(|proposal| proposal.id == proposal_id)
+            .cloned()
+    }
+
+    pub fn all_pending_proposals(&self) -> Vec<Proposal> {
+        let mut list: Vec<Proposal> = self.lock().pending.values().cloned().collect();
+        list.sort_by(|a, b| b.created_at.cmp(&a.created_at));
+        list
+    }
+
     pub fn pending_reactions(&self, conversation_id: &str) -> Vec<ReactionProposal> {
         self.lock()
             .pending_reactions
@@ -410,6 +424,21 @@ impl AgentHub {
             .filter(|reaction| reaction.conversation_id == conversation_id)
             .cloned()
             .collect()
+    }
+
+    pub fn pending_reaction_by_id(&self, reaction_id: &str) -> Option<ReactionProposal> {
+        self.lock()
+            .pending_reactions
+            .values()
+            .find(|reaction| reaction.id == reaction_id)
+            .cloned()
+    }
+
+    pub fn all_pending_reactions(&self) -> Vec<ReactionProposal> {
+        let mut list: Vec<ReactionProposal> =
+            self.lock().pending_reactions.values().cloned().collect();
+        list.sort_by(|a, b| b.created_at.cmp(&a.created_at));
+        list
     }
 
     pub fn conversations_with_pending_reactions(&self) -> Vec<String> {

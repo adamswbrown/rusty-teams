@@ -42,6 +42,17 @@ pub async fn start(
     port: u16,
     token: String,
 ) -> Result<ServerHandle, ServerError> {
+    start_with_extras(hub, source, port, token, Router::new(), Router::new()).await
+}
+
+pub async fn start_with_extras(
+    hub: Arc<AgentHub>,
+    source: Arc<dyn TeamsSource>,
+    port: u16,
+    token: String,
+    extra_authed: Router,
+    extra_public: Router,
+) -> Result<ServerHandle, ServerError> {
     let listener = TcpListener::bind(("127.0.0.1", port))
         .await
         .map_err(|source| match source.kind() {
@@ -67,10 +78,13 @@ pub async fn start(
             Default::default(),
             config,
         );
-    let router = Router::new()
+    let authed = Router::new()
         .nest_service("/mcp", service)
-        .layer(from_fn_with_state(auth, require_auth))
-        .route("/healthz", get(healthz));
+        .merge(extra_authed)
+        .layer(from_fn_with_state(auth, require_auth));
+    let router = authed
+        .route("/healthz", get(healthz))
+        .merge(extra_public);
     let graceful = shutdown.clone();
     let task = tokio::spawn(async move {
         let _ = axum::serve(listener, router)
