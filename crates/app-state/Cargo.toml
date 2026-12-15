@@ -17,6 +17,7 @@ tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 
 [dependencies]
+agent-host.workspace = true
 agents.workspace = true
 app-base.workspace = true
 futures-util.workspace = true
