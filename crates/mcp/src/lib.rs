@@ -16,7 +16,7 @@ pub use hub::{
 };
 pub use policy::{Access, AgentPolicy, ConversationKind, DEFAULT_PORT};
 pub use remote::{ListedTool, ToolSession};
-pub use server::{ServerError, ServerHandle, start};
+pub use server::{ServerError, ServerHandle, start, start_with_extras};
 pub use settings::{
     load as load_policy, load_or_create_token, regenerate_token, save as save_policy,
 };

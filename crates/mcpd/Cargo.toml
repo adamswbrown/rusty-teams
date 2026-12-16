@@ -1,0 +1,33 @@
+[package]
+name = "mcpd"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "rusty-teams-mcpd"
+path = "src/main.rs"
+
+[dependencies]
+agent-host.workspace = true
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "json"] }
+browser.workspace = true
+chatsvc.workspace = true
+chrono.workspace = true
+clap.workspace = true
+directories.workspace = true
+graph.workspace = true
+log = "0.4"
+mcp.workspace = true
+reqwest = { version = "0.13", default-features = false, features = ["rustls", "json"] }
+serde.workspace = true
+serde_json.workspace = true
+session.workspace = true
+store.workspace = true
+teams-core.workspace = true
+tokio = { workspace = true, features = ["signal"] }
+tokio-util = "0.7"
+
+[dev-dependencies]
+tempfile.workspace = true

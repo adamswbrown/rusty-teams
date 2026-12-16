@@ -15,7 +15,7 @@ use teams_core::{CoreEvent, SyncEngine};
 use crate::extras::{image_kind, message_extras};
 use crate::image_scale::{dimensions_of, downscale};
 
-type Engine = SyncEngine<Graph>;
+pub type Engine = SyncEngine<Graph>;
 
 const IMAGE_WAIT: Duration = Duration::from_secs(10);
 const GUEST_ORG_NO_CALENDAR: &str = "the calendar is not available while a guest org is open";
@@ -37,7 +37,11 @@ impl HostSource {
         self.engine.set(engine).is_ok()
     }
 
-    fn engine(&self) -> Result<&Arc<Engine>, SourceError> {
+    pub fn is_connected(&self) -> bool {
+        self.engine.get().is_some()
+    }
+
+    pub fn engine(&self) -> Result<&Arc<Engine>, SourceError> {
         self.engine.get().ok_or(SourceError::NotConnected)
     }
 
