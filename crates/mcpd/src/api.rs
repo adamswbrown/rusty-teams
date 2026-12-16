@@ -1,10 +1,11 @@
 use std::sync::{Arc, Mutex};
 
-use agent_host::HostSource;
 use agent_host::executor::{
     ExecuteError, approve_meeting, approve_proposal, approve_reaction, discard_meeting,
     discard_proposal, discard_reaction,
 };
+use agent_host::runs::{RunRecord, RunState, ScheduledWakeup, StartRunRequest};
+use agent_host::{HostSource, RunManager};
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
@@ -27,6 +28,7 @@ pub struct SessionState {
 pub struct ApiState {
     pub hub: Arc<AgentHub>,
     pub source: Arc<HostSource>,
+    pub runs: Arc<RunManager>,
     pub store: Arc<Store>,
     pub port: u16,
     pub session: Arc<Mutex<SessionState>>,
@@ -45,9 +47,32 @@ pub struct StatusResponse {
     pub pending_messages: usize,
     pub pending_reactions: usize,
     pub pending_meetings: usize,
+    #[serde(default)]
+    pub active_runs: usize,
+    #[serde(default)]
+    pub scheduled_wakeups: usize,
     pub policy_enabled: bool,
     pub write_enabled: bool,
     pub review_required: bool,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct RunsResponse {
+    pub runs: Vec<RunRecord>,
+    pub wakeups: Vec<ScheduledWakeup>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct StartOrResumeRunRequest {
+    pub action: Option<String>,
+    pub conversation_id: Option<String>,
+    pub message_id: Option<String>,
+    pub agent: Option<String>,
+    pub extra_instructions: Option<String>,
+    pub working_dir: Option<String>,
+    pub resume_session_id: Option<String>,
+    pub prompt: Option<String>,
+    pub reason: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -125,6 +150,10 @@ pub fn router(state: ApiState) -> Router {
         .route("/api/proposals/{id}/approve", post(post_approve))
         .route("/api/proposals/{id}/discard", post(post_discard))
         .route("/api/policy/reload", post(post_reload_policy))
+        .route("/api/runs", get(list_runs).post(post_start_run))
+        .route("/api/runs/{id}", get(get_run))
+        .route("/api/runs/{id}/cancel", post(post_cancel_run))
+        .route("/api/wakeups", get(list_wakeups))
         .with_state(state)
 }
 
@@ -147,6 +176,13 @@ async fn get_status(State(state): State<ApiState>) -> Json<StatusResponse> {
     let policy = state.hub.policy();
     let me_id = state.source.me_id();
     let me_name = state.store.meta("me_display_name").ok().flatten();
+    let active_runs = state
+        .runs
+        .list_runs()
+        .iter()
+        .filter(|r| r.state == RunState::Running)
+        .count();
+    let scheduled_wakeups = state.runs.list_wakeups().len();
     Json(StatusResponse {
         ok: true,
         port: state.port,
@@ -159,6 +195,8 @@ async fn get_status(State(state): State<ApiState>) -> Json<StatusResponse> {
         pending_messages: state.hub.all_pending_proposals().len(),
         pending_reactions: state.hub.all_pending_reactions().len(),
         pending_meetings: state.hub.pending_meetings().len(),
+        active_runs,
+        scheduled_wakeups,
         policy_enabled: policy.enabled,
         write_enabled: policy.write,
         review_required: policy.review,
@@ -332,4 +370,61 @@ async fn post_reload_policy(State(state): State<ApiState>) -> Response {
     let policy = crate::config::load_policy(&state.store);
     state.hub.set_policy(policy);
     Json(serde_json::json!({ "ok": true })).into_response()
+}
+
+async fn list_runs(State(state): State<ApiState>) -> Json<RunsResponse> {
+    Json(RunsResponse {
+        runs: state.runs.list_runs(),
+        wakeups: state.runs.list_wakeups(),
+    })
+}
+
+async fn get_run(State(state): State<ApiState>, Path(id): Path<String>) -> Response {
+    match state.runs.get_run(&id) {
+        Some(record) => Json(record).into_response(),
+        None => error_response(StatusCode::NOT_FOUND, format!("run {id} not found")),
+    }
+}
+
+async fn post_start_run(
+    State(state): State<ApiState>,
+    Json(req): Json<StartOrResumeRunRequest>,
+) -> Response {
+    let result = if let Some(session_id) = req.resume_session_id {
+        let prompt = req.prompt.unwrap_or_default();
+        let reason = req.reason.unwrap_or_default();
+        state.runs.resume_session(&session_id, &prompt, &reason)
+    } else {
+        let (Some(conversation_id), Some(message_id)) = (req.conversation_id, req.message_id)
+        else {
+            return error_response(
+                StatusCode::BAD_REQUEST,
+                "conversation_id and message_id (or resume_session_id) are required",
+            );
+        };
+        state.runs.start_run(StartRunRequest {
+            action: req.action.unwrap_or_else(|| "answer".to_owned()),
+            conversation_id,
+            message_id,
+            agent: req.agent,
+            extra_instructions: req.extra_instructions.or(req.prompt),
+            working_dir: req.working_dir,
+        })
+    };
+    match result {
+        Ok(record) => (StatusCode::ACCEPTED, Json(record)).into_response(),
+        Err(error) => error_response(StatusCode::BAD_REQUEST, error),
+    }
+}
+
+async fn post_cancel_run(State(state): State<ApiState>, Path(id): Path<String>) -> Response {
+    if state.runs.cancel_run(&id) {
+        Json(serde_json::json!({ "ok": true, "id": id, "outcome": "cancelling" })).into_response()
+    } else {
+        error_response(StatusCode::NOT_FOUND, format!("run {id} is not running"))
+    }
+}
+
+async fn list_wakeups(State(state): State<ApiState>) -> Json<Vec<ScheduledWakeup>> {
+    Json(state.runs.list_wakeups())
 }
