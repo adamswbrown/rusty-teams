@@ -9,6 +9,7 @@ use teams_core::{Draft, HostedImage, MentionInput, MessageExtras};
 use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::task::JoinHandle;
 
+use crate::runs::RunManager;
 use crate::source::{Engine, HostSource};
 
 #[derive(Debug)]
@@ -209,6 +210,7 @@ pub fn discard_meeting(hub: &AgentHub, meeting_id: &str) -> bool {
 pub fn spawn_ui_consumer(
     hub: Arc<AgentHub>,
     source: Arc<HostSource>,
+    runs: Option<Arc<RunManager>>,
     mut receiver: UnboundedReceiver<UiEvent>,
     notify_command: Option<String>,
 ) -> JoinHandle<()> {
@@ -281,10 +283,14 @@ pub fn spawn_ui_consumer(
                         run_notify(cmd, "meeting", "");
                     }
                 }
+                UiEvent::WakeupScheduled(wakeup) => {
+                    if let Some(manager) = &runs {
+                        manager.schedule_wakeup(wakeup);
+                    }
+                }
                 UiEvent::ProposalStale(_)
                 | UiEvent::ProposalRemoved { .. }
-                | UiEvent::ReactionProposalRemoved { .. }
-                | UiEvent::WakeupScheduled(_) => {}
+                | UiEvent::ReactionProposalRemoved { .. } => {}
             }
         }
     })

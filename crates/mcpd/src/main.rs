@@ -3,9 +3,10 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Duration;
 
+use agent_host::runs::{RunRecord, RunState};
 use clap::{Parser, Subcommand};
 use mcp::{Access, McpEndpoint};
-use mcpd::api::{ProposalsResponse, StatusResponse};
+use mcpd::api::{ProposalsResponse, RunsResponse, StatusResponse};
 use mcpd::config::{
     BoxError, DEFAULT_CDP_PORT, apply_policy_kv, effective_port, format_policy, load_policy,
     open_store, resolve_data_dir,
@@ -108,6 +109,43 @@ enum Command {
         #[arg(long, default_value = "teams")]
         name: String,
     },
+    /// Run a headless agent action against a Teams message (or resume an existing session)
+    Run {
+        /// Action name: answer, build, or a custom label (default: answer)
+        #[arg(default_value = "answer")]
+        action: String,
+        /// Target message as <conversation_id>/<message_id>
+        #[arg(long)]
+        message: Option<String>,
+        /// Resume an existing session ID instead of starting a new run
+        #[arg(long)]
+        resume: Option<String>,
+        /// Agent CLI profile: claude, copilot, codex, cursor, agy
+        #[arg(long)]
+        agent: Option<String>,
+        /// Extra instructions or resume prompt
+        #[arg(long)]
+        prompt: Option<String>,
+        /// Working directory override
+        #[arg(long)]
+        working_dir: Option<String>,
+        /// Wait for the run to finish and print its output
+        #[arg(long)]
+        wait: bool,
+    },
+    /// List recent agent runs and scheduled wakeups
+    Runs {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Show full details and output of a run by ID
+    RunShow {
+        id: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Cancel a running agent run by ID
+    RunCancel { id: String },
 }
 
 #[derive(Subcommand)]
@@ -216,6 +254,10 @@ async fn run(cli: Cli) -> Result<(), BoxError> {
                             status.pending_messages,
                             status.pending_reactions,
                             status.pending_meetings
+                        );
+                        println!(
+                            "runs:      {} active, {} scheduled wakeups",
+                            status.active_runs, status.scheduled_wakeups
                         );
                         println!(
                             "policy:    enabled={}, write={}, review={}",
@@ -384,6 +426,174 @@ async fn run(cli: Cli) -> Result<(), BoxError> {
             for line in installed {
                 println!("Installed {line} -> {}", endpoint.url);
             }
+            Ok(())
+        }
+        Command::Run {
+            action,
+            message,
+            resume,
+            agent,
+            prompt,
+            working_dir,
+            wait,
+        } => {
+            let store = open_store(&data_dir)?;
+            let policy = load_policy(&store);
+            let port = effective_port(cli.port, &policy);
+            let token = mcp::load_or_create_token(&store)?;
+            let client = api_client(&token)?;
+            let body = if let Some(session_id) = resume {
+                json!({
+                    "resume_session_id": session_id,
+                    "prompt": prompt.unwrap_or_default(),
+                    "reason": "cli resume",
+                })
+            } else {
+                let raw = message
+                    .ok_or("pass --message <conversation_id>/<message_id> or --resume <session_id>")?;
+                let (conversation_id, message_id) = raw.rsplit_once('/').ok_or(
+                    "--message must be formatted as <conversation_id>/<message_id>",
+                )?;
+                json!({
+                    "action": action,
+                    "conversation_id": conversation_id,
+                    "message_id": message_id,
+                    "agent": agent,
+                    "extra_instructions": prompt,
+                    "working_dir": working_dir,
+                })
+            };
+            let resp = client
+                .post(format!("http://127.0.0.1:{port}/api/runs"))
+                .json(&body)
+                .send()
+                .await?;
+            let status = resp.status();
+            if !status.is_success() {
+                let text = resp.text().await?;
+                return Err(format!("run failed ({status}): {text}").into());
+            }
+            let mut record: RunRecord = resp.json().await?;
+            if wait {
+                loop {
+                    if record.state != RunState::Running {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(500)).await;
+                    let poll = client
+                        .get(format!("http://127.0.0.1:{port}/api/runs/{}", record.id))
+                        .send()
+                        .await?;
+                    if poll.status().is_success() {
+                        record = poll.json().await?;
+                    }
+                }
+            }
+            println!(
+                "run {} (session {}, state={:?}, agent={})",
+                record.id, record.session_id, record.state, record.agent_id
+            );
+            if !record.output.is_empty() {
+                println!("\n{}", record.output);
+            }
+            if let Some(err) = record.error {
+                eprintln!("error: {err}");
+            }
+            Ok(())
+        }
+        Command::Runs { json: as_json } => {
+            let store = open_store(&data_dir)?;
+            let policy = load_policy(&store);
+            let port = effective_port(cli.port, &policy);
+            let token = mcp::load_or_create_token(&store)?;
+            let client = api_client(&token)?;
+            let resp = client
+                .get(format!("http://127.0.0.1:{port}/api/runs"))
+                .send()
+                .await?;
+            if !resp.status().is_success() {
+                return Err(format!("daemon returned HTTP {}", resp.status()).into());
+            }
+            let data: RunsResponse = resp.json().await?;
+            if as_json {
+                println!("{}", serde_json::to_string_pretty(&data)?);
+            } else {
+                if data.runs.is_empty() {
+                    println!("No recorded runs.");
+                } else {
+                    for run in &data.runs {
+                        println!(
+                            "{}  {:?}  {}  {}  session={}",
+                            run.id, run.state, run.action_id, run.agent_id, run.session_id
+                        );
+                    }
+                }
+                if !data.wakeups.is_empty() {
+                    println!("\nScheduled wakeups:");
+                    for w in &data.wakeups {
+                        println!(
+                            "  {}  session={}  reason={}",
+                            w.due_at.to_rfc3339(),
+                            w.session_id,
+                            w.reason
+                        );
+                    }
+                }
+            }
+            Ok(())
+        }
+        Command::RunShow { id, json: as_json } => {
+            let store = open_store(&data_dir)?;
+            let policy = load_policy(&store);
+            let port = effective_port(cli.port, &policy);
+            let token = mcp::load_or_create_token(&store)?;
+            let client = api_client(&token)?;
+            let resp = client
+                .get(format!("http://127.0.0.1:{port}/api/runs/{id}"))
+                .send()
+                .await?;
+            let status = resp.status();
+            if !status.is_success() {
+                let text = resp.text().await?;
+                return Err(format!("run-show failed ({status}): {text}").into());
+            }
+            let record: RunRecord = resp.json().await?;
+            if as_json {
+                println!("{}", serde_json::to_string_pretty(&record)?);
+            } else {
+                println!("id:      {}", record.id);
+                println!("session: {}", record.session_id);
+                println!("action:  {}", record.action_id);
+                println!("agent:   {}", record.agent_id);
+                println!("state:   {:?}", record.state);
+                if let Some(code) = record.exit_code {
+                    println!("exit:    {code}");
+                }
+                if !record.output.is_empty() {
+                    println!("\n{}", record.output);
+                }
+                if let Some(err) = record.error {
+                    println!("\nerror:\n{err}");
+                }
+            }
+            Ok(())
+        }
+        Command::RunCancel { id } => {
+            let store = open_store(&data_dir)?;
+            let policy = load_policy(&store);
+            let port = effective_port(cli.port, &policy);
+            let token = mcp::load_or_create_token(&store)?;
+            let client = api_client(&token)?;
+            let resp = client
+                .post(format!("http://127.0.0.1:{port}/api/runs/{id}/cancel"))
+                .send()
+                .await?;
+            let status = resp.status();
+            let text = resp.text().await?;
+            if !status.is_success() {
+                return Err(format!("run-cancel failed ({status}): {text}").into());
+            }
+            println!("{text}");
             Ok(())
         }
     }

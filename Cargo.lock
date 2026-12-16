@@ -113,16 +113,20 @@ dependencies = [
 name = "agent-host"
 version = "0.10.0"
 dependencies = [
+ "agents",
  "chatsvc",
  "chrono",
  "graph",
  "image",
  "log",
  "mcp",
+ "serde",
  "serde_json",
  "store",
  "teams-core",
+ "tempfile",
  "tokio",
+ "uuid",
 ]
 
 [[package]]

@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use chrono::{TimeZone, Utc};
 use mcp::{Access, AgentPolicy, McpEndpoint, ToolSession};
-use mcpd::api::{ProposalsResponse, StatusResponse};
+use mcpd::api::{ProposalsResponse, RunsResponse, StatusResponse};
 use mcpd::daemon::start_server;
 use serde_json::{Value, json};
 use store::{ChannelRecord, ChatRecord, MessageRecord, Store, TeamRecord};
@@ -216,6 +216,69 @@ async fn mcpd_serves_mcp_tools_review_ui_and_proposal_api_end_to_end() {
         .unwrap();
     assert_eq!(reload.status(), 200);
     assert!(!server.hub.policy().enabled);
+
+    server.shutdown().await;
+}
+
+#[tokio::test]
+async fn mcpd_schedules_wakeup_via_mcp_and_exposes_runs_api() {
+    let store = fixture_store();
+    let server = start_server(store.clone(), 0, None).await.unwrap();
+    let base = format!("http://{}", server.addr);
+    let http = reqwest::Client::new();
+
+    // Register a managed session so `schedule_wakeup` accepts it.
+    let session_id = "managed-session-1";
+    server
+        .hub
+        .set_app_sessions(std::collections::HashSet::from([session_id.to_owned()]));
+
+    let endpoint = McpEndpoint {
+        url: format!("{base}/mcp"),
+        token: server.token.clone(),
+    };
+    let mcp_client = ToolSession::connect(&endpoint).await.unwrap();
+    let res = mcp_client
+        .call(
+            "schedule_wakeup",
+            &json!({
+                "session_id": session_id,
+                "delay_seconds": 300,
+                "prompt": "Check CI status on PR #3",
+                "reason": "waiting for CI"
+            })
+            .to_string(),
+        )
+        .await
+        .unwrap();
+    assert!(res.contains("scheduled") || res.contains("due_at"), "{res}");
+
+    // Give the async UiEvent consumer a brief moment to persist the wakeup.
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+
+    let runs_resp: RunsResponse = http
+        .get(format!("{base}/api/runs"))
+        .bearer_auth(&server.token)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(runs_resp.wakeups.len(), 1);
+    assert_eq!(runs_resp.wakeups[0].session_id, session_id);
+    assert_eq!(runs_resp.wakeups[0].reason, "waiting for CI");
+
+    let status: StatusResponse = http
+        .get(format!("{base}/api/status"))
+        .bearer_auth(&server.token)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(status.scheduled_wakeups, 1);
 
     server.shutdown().await;
 }

@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use agent_host::executor::spawn_ui_consumer;
 use agent_host::watch::spawn_message_watch;
-use agent_host::{Engine, HostSource};
+use agent_host::{Engine, HostSource, RunManager};
 use browser::{Browser, Config as BrowserConfig};
 use chrono::Utc;
 use graph::Graph;
@@ -46,16 +46,19 @@ pub struct RunningServer {
     pub token: String,
     pub hub: Arc<AgentHub>,
     pub source: Arc<HostSource>,
+    pub runs: Arc<RunManager>,
     pub store: Arc<Store>,
     pub session_state: Arc<Mutex<SessionState>>,
     server: ServerHandle,
     ui_task: tokio::task::JoinHandle<()>,
+    wakeup_task: tokio::task::JoinHandle<()>,
 }
 
 impl RunningServer {
     pub async fn shutdown(self) {
         self.server.shutdown().await;
         self.ui_task.abort();
+        self.wakeup_task.abort();
     }
 }
 
@@ -72,6 +75,15 @@ pub async fn start_server(
     let hub = AgentHub::new(store.clone(), policy, ui_tx);
     hub.restore_pending()?;
     let source = Arc::new(HostSource::new(store.clone()));
+    let mcp_config_dir = std::env::temp_dir().join("rusty-teams-mcpd-mcp");
+    let _ = std::fs::create_dir_all(&mcp_config_dir);
+    let runs = RunManager::new(
+        store.clone(),
+        hub.clone(),
+        format!("http://127.0.0.1:{port}/mcp"),
+        token.clone(),
+        mcp_config_dir,
+    );
     let session_state = Arc::new(Mutex::new(SessionState {
         phase: "starting".to_owned(),
         ..SessionState::default()
@@ -80,6 +92,7 @@ pub async fn start_server(
     let api_state = ApiState {
         hub: hub.clone(),
         source: source.clone(),
+        runs: runs.clone(),
         store: store.clone(),
         port,
         session: session_state.clone(),
@@ -94,17 +107,26 @@ pub async fn start_server(
     )
     .await?;
 
-    let ui_task = spawn_ui_consumer(hub.clone(), source.clone(), ui_rx, notify_command);
+    let ui_task = spawn_ui_consumer(
+        hub.clone(),
+        source.clone(),
+        Some(runs.clone()),
+        ui_rx,
+        notify_command,
+    );
+    let wakeup_task = runs.clone().spawn_wakeup_loop();
 
     Ok(RunningServer {
         addr: server.addr,
         token,
         hub,
         source,
+        runs,
         store,
         session_state,
         server,
         ui_task,
+        wakeup_task,
     })
 }
 
