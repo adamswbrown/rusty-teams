@@ -19,6 +19,44 @@ pub struct Downscaled {
     pub height: u32,
 }
 
+pub fn dimensions_of(bytes: &[u8]) -> Option<(u32, u32)> {
+    match bytes {
+        [0x89, b'P', b'N', b'G', ..] => {
+            ImageReader::with_format(Cursor::new(bytes), ImageFormat::Png)
+                .into_dimensions()
+                .ok()
+        }
+        [0xFF, 0xD8, 0xFF, ..] => ImageReader::with_format(Cursor::new(bytes), ImageFormat::Jpeg)
+            .into_dimensions()
+            .ok(),
+        [b'G', b'I', b'F', b'8', ..] => {
+            let header = bytes.get(6..10)?;
+            Some((
+                u32::from(u16::from_le_bytes([header[0], header[1]])),
+                u32::from(u16::from_le_bytes([header[2], header[3]])),
+            ))
+        }
+        [
+            b'R',
+            b'I',
+            b'F',
+            b'F',
+            _,
+            _,
+            _,
+            _,
+            b'W',
+            b'E',
+            b'B',
+            b'P',
+            ..,
+        ] => ImageReader::with_format(Cursor::new(bytes), ImageFormat::WebP)
+            .into_dimensions()
+            .ok(),
+        _ => None,
+    }
+}
+
 pub fn downscale(source: &[u8], max_edge: u32) -> Result<Downscaled, String> {
     let mut reader = ImageReader::new(Cursor::new(source))
         .with_guessed_format()

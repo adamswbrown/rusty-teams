@@ -2,12 +2,11 @@ pub mod body;
 pub mod bridge;
 pub mod meetings;
 pub mod pending;
-pub mod source;
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
-use app_base::agent_api::{extras, image_scale};
+use agent_host::HostSource;
 use app_base::ui_locale::tr_with;
 use chrono::{DateTime, Local};
 use gpui_kit::*;
@@ -21,7 +20,6 @@ use store::Store;
 use crate::backend::Engine;
 use crate::runtime;
 use pending::PendingProposal;
-use source::AppSource;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum ProposalStatus {
@@ -63,7 +61,7 @@ pub enum ServerStatus {
 
 pub struct AgentApi {
     hub: Arc<AgentHub>,
-    source: Arc<AppSource>,
+    source: Arc<HostSource>,
     store: Arc<Store>,
     token: String,
     proposals: HashMap<String, ProposalEntry>,
@@ -168,7 +166,7 @@ pub fn init(store: Arc<Store>, demo: bool, cx: &mut App) {
     }
     let hub = AgentHub::new(store.clone(), policy, ui);
     let token = mcp::load_or_create_token(&store).unwrap_or_default();
-    let source = Arc::new(AppSource::new(store.clone()));
+    let source = Arc::new(HostSource::new(store.clone()));
     let seen_proposals = pending::decode_seen(store.meta(SEEN_PROPOSALS_KEY).ok().flatten());
     let api = cx.new(|_| AgentApi {
         hub,

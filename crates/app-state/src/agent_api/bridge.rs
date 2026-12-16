@@ -4,6 +4,9 @@ use std::hash::{Hash, Hasher};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
+use agent_host::HostSource;
+use agent_host::extras::message_extras;
+use agent_host::image_scale::downscale;
 use app_base::ui_locale::tr_with;
 use chrono::{DateTime, Local, Utc};
 use gpui_kit::*;
@@ -13,9 +16,6 @@ use teams_core::CoreEvent;
 use tokio::sync::mpsc::UnboundedReceiver;
 
 use super::body::body_blocks;
-use super::extras::message_extras;
-use super::image_scale::downscale;
-use super::source::AppSource;
 use super::{AgentApi, ProposalEntry, ProposalPicture, ProposalStatus, Thumbnail};
 use crate::backend::Engine;
 use crate::rows::reaction_glyph;
@@ -439,7 +439,7 @@ fn own_reaction_outcome(
     })
 }
 
-pub fn spawn_message_bridge(engine: Arc<Engine>, hub: Arc<AgentHub>, source: Arc<AppSource>) {
+pub fn spawn_message_bridge(engine: Arc<Engine>, hub: Arc<AgentHub>, source: Arc<HostSource>) {
     let started_at = Utc::now() - CLOCK_SKEW_ALLOWANCE;
     let watch: Arc<SharedWatch> = Arc::default();
     let rescan = Arc::new(AtomicBool::new(false));

@@ -33,6 +33,7 @@ app-call-model = { path = "crates/app-call-model" }
 app-state = { path = "crates/app-state" }
 app-ui-kit = { path = "crates/app-ui-kit" }
 agents = { path = "crates/agents" }
+agent-host = { path = "crates/agent-host" }
 session = { path = "crates/session" }
 graph = { path = "crates/graph" }
 store = { path = "crates/store" }

@@ -1,30 +1,33 @@
+use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use chatsvc::{Attendee, Calendar, NewEvent, Repeat, ShowAs, Transcripts};
 use chrono::{DateTime, Utc};
+use graph::Graph;
 use mcp::{
     BusySlot, CreatedMeeting, EncodedImage, Meeting, MeetingDraft, MessageExtras,
     PersonAvailability, SourceError, SourceFuture, TeamsSource, Transcript, TranscriptTurn,
 };
 use store::{MessageRecord, Store};
-use teams_core::CoreEvent;
+use teams_core::{CoreEvent, SyncEngine};
 
-use super::extras::{image_kind, message_extras};
-use super::image_scale::downscale;
-use crate::backend::Engine;
+use crate::extras::{image_kind, message_extras};
+use crate::image_scale::{dimensions_of, downscale};
+
+type Engine = SyncEngine<Graph>;
 
 const IMAGE_WAIT: Duration = Duration::from_secs(10);
 const GUEST_ORG_NO_CALENDAR: &str = "the calendar is not available while a guest org is open";
 
-pub struct AppSource {
+pub struct HostSource {
     store: Arc<Store>,
     engine: OnceLock<Arc<Engine>>,
 }
 
-impl AppSource {
+impl HostSource {
     pub fn new(store: Arc<Store>) -> Self {
-        AppSource {
+        HostSource {
             store,
             engine: OnceLock::new(),
         }
@@ -48,13 +51,13 @@ impl AppSource {
     }
 }
 
-impl TeamsSource for AppSource {
+impl TeamsSource for HostSource {
     fn store(&self) -> Result<Arc<Store>, SourceError> {
         Ok(self.store.clone())
     }
 
     fn me_id(&self) -> Option<String> {
-        crate::data::me(&self.store).map(|person| person.user_id)
+        self.store.meta("me_user_id").ok().flatten()
     }
 
     fn message_extras(&self, message: &MessageRecord, my_user_id: Option<&str>) -> MessageExtras {
@@ -65,7 +68,11 @@ impl TeamsSource for AppSource {
             .filter(|forward| forward.sender.is_none())
             .filter_map(|forward| forward.sender_id.clone())
             .collect();
-        let names = crate::people::stored_names(&self.store, &unnamed);
+        let names = if unnamed.is_empty() {
+            HashMap::new()
+        } else {
+            self.store.display_names(&unnamed).unwrap_or_default()
+        };
         for forward in &mut extras.forwarded {
             if forward.sender.is_none() {
                 forward.sender = forward
@@ -78,7 +85,7 @@ impl TeamsSource for AppSource {
     }
 
     fn image_dimensions(&self, bytes: &[u8]) -> Option<(u32, u32)> {
-        crate::inline_image::dimensions_of(bytes)
+        dimensions_of(bytes)
     }
 
     fn rendered_text(&self, markdown: &str) -> String {
@@ -280,7 +287,7 @@ mod tests {
     use mcp::TeamsSource;
     use store::Store;
 
-    use super::{AppSource, new_event};
+    use super::{HostSource, new_event};
 
     #[test]
     fn invitees_carry_their_name_or_fall_back_to_the_address() {
@@ -301,8 +308,8 @@ mod tests {
         assert_eq!(names, ["Anna Berg", "ext@example.org"]);
     }
 
-    fn source() -> AppSource {
-        AppSource::new(Arc::new(Store::open_in_memory().unwrap()))
+    fn source() -> HostSource {
+        HostSource::new(Arc::new(Store::open_in_memory().unwrap()))
     }
 
     fn spans(markdown: &str, name: &str, ignore_case: bool) -> usize {
